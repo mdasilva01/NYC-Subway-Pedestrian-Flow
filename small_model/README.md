@@ -58,10 +58,73 @@ The three stations are JFK, Central Park and LaGuardia, weighted for each subway
 
 The weather files in `../data` are stamped in UTC and ridership is in New York time, so the original project paired them 4 to 5 hours apart.
 
+## A week ahead
+
+`week_ahead.py` forecasts every hour of the next 7 days from what the MTA has published. The data runs about 7 days behind, so the newest rides it sees are 8 to 14 days old. Trained on 2023-24, tuned on 2025, tested once on 2026 (January 1 to December 16), averaged over the 7 days:
+
+| Forecast | MAE | Riders per station-hour | Share of ridership | Within 5 / 10 / 25% | Riders, game hours |
+|---|---|---|---|---|---|
+| Same hour 2 weeks ago | 0.0385 | 60.3 | 17.0% | 21 / 38 / 67 | 941 |
+| Typical day of its kind | 0.0315 | 50.8 | 14.4% | 22 / 40 / 72 | 884 |
+| Week-ahead model, no games | 0.0251 | 38.8 | 11.0% | 27 / 47 / 77 | 812 |
+| **Week-ahead model with games** | **0.0250** | **38.2** | **10.8%** | **27 / 47 / 77** | **486** |
+
+It misses 25% fewer riders than a typical day of the same kind (95% interval 21-28%). Tomorrow is about as hard as a week out (0.0250 both). It is a network of 256 and 128 units with 10% dropout, averaged over two seeds. Its inputs are the same weekday 2 to 6 weeks ago, typical days of the same kind, the matching day last year, each station's published level, and the calendar. The day's actual weather didn't improve it on 2025. The next-hour model had already been scored on 2026, but nothing here was chosen using it.
+
+## Games
+
+`events.py` adds crowds at Citi Field, Yankee Stadium, Barclays Center and the US Open to either model, from the median crowd at the last 15 similar events and a small network that adjusts it. About 100 other stations get a small learned bump where 2023-24 shows a clear effect. On 2025:
+
+| | Next hour, before | after | Week ahead, before | after |
+|---|---|---|---|---|
+| Riders per station-hour, game hours at the venues | 689 | 381 | 807 | 447 |
+| Riders per station-hour, everywhere | 23.0 | 22.7 | 35.9 | 35.4 |
+
+The next-hour result on 2026 at the top is without games. Madison Square Garden made both models worse at Penn Station, so it is left out. Concerts aren't included; many of the remaining surges at Barclays look like them. The week-ahead model treats postponed games as on and leaves out playoffs.
+
+## Surprises that spread between stations
+
+`wave.py` adds one step to the next-hour model. A surprise is how far a station ran from its forecast, in units of its usual miss. From every station's last two surprises, a ridge regression learns which stations' surprises tend to show up where an hour later, with separate adjustments for five parts of the day, and nudges each forecast. Settings were chosen on July to December 2024, then it was refitted on 2023-24. On 2025, on top of games:
+
+| | Before | With surprises |
+|---|---|---|
+| MAE | 0.0157 | 0.0153 |
+| Riders per station-hour | 22.7 | 21.8 |
+| Share of ridership | 6.6% | 6.3% |
+| Citywide total, riders missed per hour | 2,994 | 2,563 |
+
+That is 3.9% fewer missed riders (95% interval 3.4-4.4%), and all but one of the 426 stations improve. Changing the current hour or anything later doesn't change a forecast, and surprises a week old give no gain. The first version was also scored on 2025 (2.8%) before the settings were widened and closed stations were left alone. It hasn't been scored on 2026, which was already used, so it needs newer data for a clean test. It doesn't apply a week ahead, when there are no recent surprises to see.
+
+## The same job with a graph network
+
+`graph.py` replaces the wave with a small recurrent graph network. Every station keeps a short memory of recent surprises and, each hour, passes it to stations 1 to 3 stops away, along a learned set of links between any stations, and into a citywide average. All stations share the same rules. On 2025, on top of the same forecasts:
+
+| | Numbers | MAE | Riders per station-hour | Fewer missed riders (95% interval) |
+|---|---|---|---|---|
+| No surprises | - | 0.0157 | 22.7 | - |
+| `wave.py` | 2,177,712 | 0.0153 | 21.8 | 3.9% (3.4-4.4) |
+| Graph network, small | 11,025 | 0.0152 | 21.8 | 3.7% (3.2-4.3) |
+| Graph network, large | 29,729 | 0.0151 | 21.7 | 4.3% (3.7-5.0) |
+
+Sizes were compared on July to December 2024, where subway links and learned links each helped and both together did best. All 426 stations improve with either size. Changing the current hour or later doesn't change a forecast, and week-old surprises make it worse. Like the wave, it learns from surprises on 2023-24, which the main model was trained on, so those run smaller than on new data. One seed each. The large one is scored on 2026 below.
+
+## A smaller version, tested on 2026
+
+One main network with 63 inputs and layers of 128 and 64, instead of three with 99 inputs and layers of 256 and 128. Left out: riders 4 to 23 hours ago, the weekday, the citywide typical day, and the neighbours, which `graph.py` covers. Games and the large graph network were refitted on top. Everything was chosen on 2024 and 2025, then scored on January 1 to December 16, 2026:
+
+| Next hour, 2026 | Numbers | MAE | Riders per station-hour | Share of ridership | Within 5 / 10 / 25% |
+|---|---|---|---|---|---|
+| Original small model (2023) | 2,497 | 0.0217 | 33.9 | 9.6% | - |
+| Full-size main network alone | 175,875 | 0.0165 | 24.3 | 6.9% | 35 / 57 / 84 |
+| Full size, games and graph network | 217,511 | 0.0159 | 23.1 | 6.5% | 35 / 58 / 85 |
+| **Smaller, games and graph network** | **58,149** | **0.0163** | **23.8** | **6.7%** | **35 / 57 / 84** |
+
+The smaller version misses 3.2% more riders than the full-size one (95% interval 2.8-3.6%). On 2026 the graph network cuts missed riders by 5.0% on the smaller version (4.2-5.8%) and 4.1% on the full size (3.4-4.8%). The full-size main network had been scored on 2026 once before; nothing was tuned on that score.
+
 ## Limits
 
-- It needs the last hour's riders. The MTA publishes this data about a week late, so this measures forecasting skill and can't run live on public data.
-- It knows nothing about events or planned service changes, and weather only through the last hours' riders.
+- The next-hour model needs the last hour's riders. The MTA publishes this data about a week late, so it can't run live on public data; the week-ahead model could.
+- It knows nothing about concerts or planned service changes, and weather only through the last hours' riders.
 - 2026 has now been used. Further changes need newer data for a clean test.
 - School closures before September 2025 were checked against student fares, not an official calendar.
 
@@ -70,5 +133,18 @@ The weather files in `../data` are stamped in UTC and ridership is in New York t
     python download_ridership.py 2023-01 2026-12
     python ridership_model.py tune wider_long 0
     python test_2026.py wider_long 0,1,2
+
+    python download_events.py
+    python week_ahead.py week_drop 0
+    python events.py week
+    python test_week_2026.py run
+    python events.py hour
+    python wave.py
+    python graph.py large
+
+    python ridership_model.py tune slim_no_graph_long 0
+    python events.py slim
+    python graph.py large slim
+    python test_small_2026.py run
 
 Needs numpy, pandas, pyarrow, networkx and torch. The data goes in `data/`, which git ignores. The tested weights are in `weights/`; the test reads them from `data/runs/`. Full scores are in `results_2026.json`.

@@ -1,0 +1,82 @@
+{
+ "without events": {
+  "mae": 0.023882336914539337,
+  "mae_rides": 35.91672897338867,
+  "wape": 0.10458551347255707,
+  "mae_rides_game_hours": 807.3701171875,
+  "stations": {
+   "Citi Field": {
+    "all": 241.1580810546875,
+    "game hours": 868.0496826171875
+   },
+   "Yankee Stadium": {
+    "all": 231.4407501220703,
+    "game hours": 957.2686767578125
+   },
+   "Barclays Center": {
+    "all": 178.63343811035156,
+    "game hours": 492.7008056640625
+   }
+  }
+ },
+ "usual crowd added": {
+  "mae": 0.023837944492697716,
+  "mae_rides": 35.413726806640625,
+  "wape": 0.1031208261847496,
+  "mae_rides_game_hours": 485.3330078125,
+  "stations": {
+   "Citi Field": {
+    "all": 154.2340850830078,
+    "game hours": 551.2943115234375
+   },
+   "Yankee Stadium": {
+    "all": 134.17030334472656,
+    "game hours": 555.0986938476562
+   },
+   "Barclays Center": {
+    "all": 144.59213256835938,
+    "game hours": 276.5936279296875
+   }
+  }
+ },
+ "crowd model": {
+  "mae": 0.023834748193621635,
+  "mae_rides": 35.38105392456055,
+  "wape": 0.10302568227052689,
+  "mae_rides_game_hours": 447.0637512207031,
+  "stations": {
+   "Citi Field": {
+    "all": 148.4976348876953,
+    "game hours": 512.2792358398438
+   },
+   "Yankee Stadium": {
+    "all": 128.16287231445312,
+    "game hours": 507.94354248046875
+   },
+   "Barclays Center": {
+    "all": 142.42630004882812,
+    "game hours": 252.26951599121094
+   }
+  }
+ },
+ "crowd model and hubs": {
+  "mae": 0.023827899247407913,
+  "mae_rides": 35.353004455566406,
+  "wape": 0.10294400900602341,
+  "mae_rides_game_hours": 447.0637512207031,
+  "stations": {
+   "Citi Field": {
+    "all": 148.4976348876953,
+    "game hours": 512.2792358398438
+   },
+   "Yankee Stadium": {
+    "all": 128.16287231445312,
+    "game hours": 507.94354248046875
+   },
+   "Barclays Center": {
+    "all": 142.42630004882812,
+    "game hours": 252.26951599121094
+   }
+  }
+ }
+}

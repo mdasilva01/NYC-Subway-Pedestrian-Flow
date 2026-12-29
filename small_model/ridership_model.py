@@ -45,6 +45,8 @@ CONFIGS = {
     "wider_no_graph": (FULL + ("no_graph",), (256, 128)),
     "wider_long": (FULL, (256, 128)),
     "big": (FULL, (512, 256)),
+    "slim_long": (FULL + ("slim",), (128, 64)),  # 68 inputs: without own hours 4-23 ago, weekday, citywide typical day
+    "slim_no_graph_long": (FULL + ("slim", "no_graph"), (128, 64)),  # 63: neighbours left to graph.py
     "weather_long": (FULL + ("weather",), (256, 128)),  # observed up to the last hour
     "weather_now_long": (FULL + ("weather", "weather_now"), (256, 128)),  # and this hour's, as a perfect forecast would give
     "weather_local_long": (FULL + ("weather", "local"), (256, 128)),  # three weather stations, mixed by distance
@@ -58,7 +60,8 @@ CONFIGS = {
 
 
 class Data:
-    def __init__(self, last_month):
+    def __init__(self, last_month, crowds=None):
+        """crowds: events.Crowds, to take past game-day crowds out of the inputs."""
         files = [f for f in sorted(glob.glob(f"{HERE}/data/months/*.parquet")) if os.path.basename(f)[:7] <= last_month]
         t = pd.concat([pd.read_parquet(f, columns=["station_complex_id", "transit_timestamp", "ridership"]) for f in files])
         graph = pd.read_pickle(f"{HERE}/../data/subway_network.pkl")
@@ -76,11 +79,14 @@ class Data:
         A /= np.maximum(A.sum(1, keepdims=True), 1)
         days = ix[::24]
         D, day = len(days), np.arange(T) // 24
+        actual = V
+        self.crowds = crowds(actual, ix, graph) if crowds else None
+        V = self.crowds.quiet if crowds else V  # game hours swapped for an ordinary day's
         by_day = V.reshape(D, 24, N)
-        self.dark = (by_day[:, 9:21].sum(1) == 0)[day]  # no riders 9 am to 9 pm: used only to split the scores
+        self.dark = (actual.reshape(D, 24, N)[:, 9:21].sum(1) == 0)[day]  # no riders 9 am to 9 pm: used only to split the scores
 
         # Each station's 2023 range, the fixed yardstick for scores.
-        v23 = V[ix.year == 2023]
+        v23 = actual[ix.year == 2023]
         self.lo, self.span = v23.min(0), v23.max(0) - v23.min(0)
 
         # A station's level going into each day: median of its last 28 open days.
@@ -125,7 +131,7 @@ class Data:
 
         quiet = np.zeros((T, N), np.float32)  # hours in a row with no riders, up to and including this one
         for h in range(1, T):
-            quiet[h] = np.where(V[h] > 0, 0, quiet[h - 1] + 1)
+            quiet[h] = np.where(actual[h] > 0, 0, quiet[h - 1] + 1)
         off = (kind != 0).astype(np.float32)
         next_kind = np.array(day_types(days + pd.Timedelta(days=1)))
         same = np.stack([np.concatenate([np.zeros(k), kind[k:] == kind[:-k]]) for k in (1, 7, 14, 21, 28)], 1)
@@ -133,7 +139,8 @@ class Data:
 
         f = lambda a: torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32))
         self.T, self.N, self.ix, self.kind = T, N, ix, kind[day]
-        self.V, self.V23 = f(V), f((V - self.lo) / self.span)
+        self.V, self.V23 = f(actual), f((actual - self.lo) / self.span)
+        self.past = f(V)  # what the inputs see
         self.level, self.Z, self.typ = f(level[day]), f(Z), f(typical)
         self.nb23, self.nbz, self.nbt = f(self.V23.numpy() @ A.T), f(Z @ A.T), f(typical @ A.T)
         self.cz, self.ct = f(Z.mean(1)), f(typical.mean(1))
@@ -160,15 +167,18 @@ class Data:
         back = lambda a, ks: torch.stack([a[h - k, s] for k in ks], 1)
         lags = LAGS + (MORE_LAGS if "lags" in parts else ())
         if "level" in parts:
-            own = back(self.V, tuple(range(24, 0, -1)) + lags) / self.level[h, s][:, None]
+            hours = (24, 3, 2, 1) if "slim" in parts else tuple(range(24, 0, -1))
+            own = back(self.past, hours + lags) / self.level[h, s][:, None]
             x = [own] if "no_graph" in parts else [own, back(self.nbz, (3, 2, 1))]
         else:
             x = [back(self.V23, tuple(range(24, 0, -1)) + lags), back(self.nb23, (3, 2, 1))]
-        x += [self.hod[h], self.dow[h]]
+        x += [self.hod[h]] if "slim" in parts else [self.hod[h], self.dow[h]]
         if "lags" in parts:
             x.append(torch.stack([self.cz[h - k] for k in (1, 2, 3, 24, 168, 169, 170)], 1))
         if "typical" in parts:
-            x += [back(self.typ, (0, 1, 2, 3)), torch.stack([self.ct[h - k] for k in (0, 1, 2, 3)], 1)]
+            x.append(back(self.typ, (0, 1, 2, 3)))
+            if "slim" not in parts:
+                x.append(torch.stack([self.ct[h - k] for k in (0, 1, 2, 3)], 1))
             if "no_graph" not in parts:
                 x.append(back(self.nbt, (0, 1)))
         if "calendar" in parts:
