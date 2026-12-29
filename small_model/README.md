@@ -162,6 +162,25 @@ Tried and left out:
 - Matching a holiday to the same one last year, or to holidays that are equally quiet, instead of the last three of any kind: the week-ahead model got worse in 2024 (35.1 to 41.7 and 42.4 riders on holidays), and next hour was mixed.
 - Treating a holiday that falls on a weekend as a holiday: the scored part of 2023-25 has only one, Veterans Day 2023, and it was mixed. There is no weekend July 4 to test on. Every July 4 in 2023-25 ran like a Sunday, not a Saturday, so the idea is sensible but unproven.
 
+## Concerts
+
+Concerts go into the same crowd network as the games, for the four places where the crowd shows at the station: Barclays Center, Citi Field, Forest Hills Stadium and the Governors Ball at Flushing Meadows. Only that network and the big-day effects were refitted. `download_concerts.py` reads the dates from Wikipedia's tour pages. They are accurate (every Barclays, Citi Field and Forest Hills concert found in 2023-25 came with a big late crowd) but incomplete: they explain 79 of Barclays' 214 big late crowds with no game on.
+
+Riders missed per concert night in 2025, 5 pm to 3 am at the venue's station, before to after:
+
+| | Nights | Next hour (smaller) | Next hour (full size) | Week ahead (gap 11) |
+|---|---|---|---|---|
+| Forest Hills Stadium | 12 | 3,553 to 1,730 | 3,644 to 1,686 | 3,970 to 1,944 |
+| Governors Ball | 3 | 13,639 to 4,887 | 12,462 to 4,950 | 14,689 to 8,737 |
+| Citi Field | 6 | 10,815 to 8,810 | 10,999 to 8,417 | 12,906 to 10,480 |
+| Barclays Center | 32 | 4,724 to 4,018 | 4,634 to 3,914 | 5,015 to 4,474 |
+
+Over all of 2025 that is 0.15%, 0.17% and 0.12% fewer missed riders (95% ranges all above zero). Game hours stayed level or improved, except next hour at Citi Field, up by about 1%. With big days too, 2025 now stands at 22.30, 21.60 and 35.20 riders per station-hour. The first hour of the exit is still too low at Barclays, because shows end at different times and there are no start times in the data. The venues were picked on 2023-25 crowds, 2025 included, so 2025 isn't a fully clean test of concerts.
+
+Tried and left out: Madison Square Garden (concerts get lost in Penn Station's traffic; 1 to 2% better in a first trial), Radio City, Brooklyn Paramount and Kings Theatre (no clear gain on few dates), and Yankee Stadium (two concerts in 2023, none in 2025).
+
+The games table above, the graph network's cuts and the 2026 scores are from before concerts.
+
 ## Limits
 
 - The next-hour model needs the last hour's riders. The MTA publishes this data about a week late, so it can't run live on public data; the week-ahead model could.
@@ -176,6 +195,7 @@ Tried and left out:
     python test_2026.py wider_long 0,1,2
 
     python download_events.py
+    python download_concerts.py
     python week_ahead.py week_drop 0
     python events.py week
     python test_week_2026.py run

@@ -1,5 +1,5 @@
 """
-Game-day crowds at the subway stations by the stadiums, added to either model.
+Game and concert crowds at the subway stations by the venues, added to either model.
 
     python events.py hour|week|slim    trains on 2023-24 and scores 2025
 
@@ -29,8 +29,11 @@ from week_ahead import WeekData, WeekNet
 # Madison Square Garden was tried and left out: its crowds are small beside Penn Station's
 # usual traffic, and adding them made both models worse there.
 STATIONS = {"Citi Field": ["Mets-Willets"], "US Open": ["Mets-Willets"], "Yankee Stadium": ["161 St-Yankee"],
-            "Barclays Center": ["Atlantic Av-Barclays"]}
-SPORTS = ("baseball", "basketball", "hockey", "soccer", "tennis", "fan week")
+            "Barclays Center": ["Atlantic Av-Barclays"],
+            "Forest Hills Stadium": ["Forest Hills-71"], "Governors Ball": ["Mets-Willets"]}  # concerts only
+SPORTS = ("baseball", "basketball", "hockey", "soccer", "tennis", "fan week", "concert", "festival")
+CONCERTS = ("concert", "festival")  # from concerts.csv; these don't add to the hubs
+HUB_VENUES = ("Citi Field", "US Open", "Yankee Stadium", "Barclays Center")
 BEFORE, AFTER = 3, 8  # hours around the start; tennis runs from 10 am to 1 am
 LAST = 15
 
@@ -44,7 +47,7 @@ class Crowds:
         D = T // 24
         name = [graph.nodes[n]["station_complex"] for n in graph.nodes]
         self.at = {v: [i for i, x in enumerate(name) if any(k in x for k in keys)] for v, keys in STATIONS.items()}
-        e = pd.read_csv(f"{HERE}/events.csv", parse_dates=["start"])
+        e = pd.concat([pd.read_csv(f"{HERE}/{name}.csv", parse_dates=["start"]) for name in ("events", "concerts")]).sort_values("start", kind="stable")
         e = e[e.venue.isin(STATIONS)]
         e["hour"] = (e.start.dt.round("h") - ix[0]) // pd.Timedelta(hours=1)
         self.events = e[(e.hour >= 24) & (e.hour < T)].reset_index(drop=True)
@@ -163,7 +166,7 @@ def add(base, t, models=None):
 def hours_from_start(data, venue, week):
     """For each hour, 0 to 23 for 12 hours before a start to 11 after, or -1."""
     e = data.crowds.events
-    e = e[(~e.playoff if week else e.played) & (e.venue == venue)]
+    e = e[(~e.playoff if week else e.played) & (e.venue == venue) & ~e.sport.isin(CONCERTS)]
     mark = np.full(data.T, -1)
     for start in e.hour:
         for k in range(24):
@@ -175,7 +178,7 @@ def hours_from_start(data, venue, week):
 def find_hubs(data, forecast, hours, week, clear=5):
     """{venue: (24, stations)} extra riders, as a share of the station's 2023 range, zero where unclear."""
     miss = (data.V.numpy()[hours] - forecast) / data.span
-    marks = {v: hours_from_start(data, v, week)[hours] for v in data.crowds.at}
+    marks = {v: hours_from_start(data, v, week)[hours] for v in HUB_VENUES}
     event = np.any([m >= 0 for m in marks.values()], 0)
     ix = data.ix[hours]  # compared with event-free hours of the same time, day type and season
     cell = ix.hour.values + 24 * (ix.dayofweek.values >= 5) + 48 * ((ix.month.values - 1) // 3)
@@ -183,7 +186,7 @@ def find_hubs(data, forecast, hours, week, clear=5):
         here = cell == c
         plain = here & ~event
         miss[here] -= miss[plain if plain.sum() > 20 else here].mean(0)
-    stadiums = sorted({i for s in data.crowds.at.values() for i in s})
+    stadiums = sorted({i for v in HUB_VENUES for i in data.crowds.at[v]})
     hubs = {}
     for v, m in marks.items():
         effect = np.zeros((24, data.N), np.float32)
@@ -245,7 +248,7 @@ def main(name):
                      "crowd model and hubs": add_hubs(add(on_test, b, models), data, test_h, hubs, week)}.items():
         err = np.abs(p - actual)
         at = {v: {"all": float(err[:, i[0]].mean()), "game hours": float(err[game[:, i[0]], i[0]].mean())}
-              for v, i in data.crowds.at.items() if v != "US Open"}
+              for v, i in data.crowds.at.items() if v not in ("US Open", "Governors Ball")}
         s = score(data, test_h, p)
         result[label] = {**{k: s[k] for k in ("mae", "mae_rides", "wape")}, "mae_rides_game_hours": float(err[game].mean()), "stations": at}
         print(label, json.dumps(result[label]), flush=True)
