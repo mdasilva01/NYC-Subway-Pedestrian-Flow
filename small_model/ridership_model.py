@@ -25,6 +25,7 @@ from nyc_calendar import CLOSED_DAY, HOLIDAY, day_types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNS = f"{HERE}/data/runs"
+WEATHER_AT = {"weather": (40.6386, -73.7622), "weather_central_park": (40.7790, -73.9693), "weather_laguardia": (40.7795, -73.8803)}
 LAGS = (168, 336)
 MORE_LAGS = (504, 672, 167, 169, 170, 337)
 # What each config adds to the original 60 inputs, and its hidden layers.
@@ -44,6 +45,15 @@ CONFIGS = {
     "wider_no_graph": (FULL + ("no_graph",), (256, 128)),
     "wider_long": (FULL, (256, 128)),
     "big": (FULL, (512, 256)),
+    "weather_long": (FULL + ("weather",), (256, 128)),  # observed up to the last hour
+    "weather_now_long": (FULL + ("weather", "weather_now"), (256, 128)),  # and this hour's, as a perfect forecast would give
+    "weather_local_long": (FULL + ("weather", "local"), (256, 128)),  # three weather stations, mixed by distance
+    "rain_long": (FULL + ("rain",), (256, 128)),  # only rain and snow, mixed by distance
+    "rain_now_long": (FULL + ("rain", "rain_now"), (256, 128)),
+    "drop_long": (FULL + ("drop",), (256, 128)),  # 10% dropout in the hidden layers
+    "weather_drop_long": (FULL + ("weather", "local", "drop"), (256, 128)),
+    "weather_indrop_long": (FULL + ("weather", "local", "indrop"), (256, 128)),  # half the weather inputs dropped at a time
+    "weather_now_local_long": (FULL + ("weather", "weather_now", "local"), (256, 128)),
 }
 
 
@@ -128,6 +138,21 @@ class Data:
         self.nb23, self.nbz, self.nbt = f(self.V23.numpy() @ A.T), f(Z @ A.T), f(typical @ A.T)
         self.cz, self.ct = f(Z.mean(1)), f(typical.mean(1))
         self.quiet, self.cal = f(np.log1p(quiet) / 5), f(cal[day])
+        paths = [f"{HERE}/data/{n}.parquet" for n in WEATHER_AT]
+        if all(os.path.exists(p) for p in paths):
+            each = []
+            for p in paths:
+                w = pd.read_parquet(p).reindex(ix).ffill().bfill()
+                rain = lambda hours: np.log1p(w.precipitation.rolling(hours, min_periods=1).sum())
+                each.append(np.stack([w.temp / 20, w.dew_point / 20, w.wind / 10, w.visibility / 16, w.snow, rain(1), rain(6), rain(24)], 1))
+            self.weather, self.weathers = f(each[0]), f(np.stack(each, 1))  # JFK alone, and (hours, places, numbers)
+            # Each subway station's mix of the three, by one over distance squared.
+            # Central Park's wind gauge sits among trees and is often blank, so its wind and visibility are left out.
+            at = np.array([(graph.nodes[n]["latitude"], graph.nodes[n]["longitude"]) for n in graph.nodes])
+            km = np.stack([np.hypot((at[:, 0] - la) * 111, (at[:, 1] - lo) * 84.2) for la, lo in WEATHER_AT.values()], 1)
+            mix = np.repeat((1 / np.maximum(km, 1) ** 2)[:, :, None], 8, 2)
+            mix[:, 1, 2:4] = 0
+            self.mix = f(mix / mix.sum(1, keepdims=True))
         self.hod, self.dow = torch.eye(24)[ix.hour.values.copy()], torch.eye(7)[ix.dayofweek.values.copy()]
         self.weight = f(level[day] / self.span)  # turns an error in station levels into one in 2023 ranges
 
@@ -150,6 +175,15 @@ class Data:
             x.append(self.cal[h])
         if "dark" in parts:
             x.append(back(self.quiet, (1, 25, 169)))
+        if "weather" in parts:
+            ago = ((0,) if "weather_now" in parts else ()) + (1, 2, 3, 24, 168)
+            if "local" in parts:
+                x += [(self.weathers[h - k] * self.mix[s]).sum(1) for k in ago]
+            else:
+                x += [self.weather[h - k] for k in ago]
+        if "rain" in parts:
+            # Snow, and rain over 1 and 6 hours: last hour, and the same hour last week.
+            x += [(self.weathers[h - k][:, :, 4:7] * self.mix[s][:, :, 4:7]).sum(1) for k in ((0,) if "rain_now" in parts else ()) + (1, 168)]
         return torch.cat(x, 1)
 
 
@@ -162,18 +196,21 @@ class Net(torch.nn.Module):
         n += 8 if self.station else 0
         layers = []
         for w in hidden:
-            layers += [torch.nn.Linear(n, w), torch.nn.ReLU()]
+            layers += [torch.nn.Linear(n, w), torch.nn.ReLU()] + ([torch.nn.Dropout(0.1)] if "drop" in parts else [])
             n = w
         self.net = torch.nn.Sequential(*layers, torch.nn.Linear(n, 1), torch.nn.Softplus())
 
     def forward(self, h, s):
         x = self.data.inputs(h, s, self.parts)
+        if "indrop" in self.parts:  # the 40 weather numbers come last
+            x = torch.cat([x[:, :-40], torch.nn.functional.dropout(x[:, -40:], 0.5, self.training)], 1)
         if self.station:
             x = torch.cat([x, self.station(s)], 1)
         return self.net(x)[:, 0]
 
     def loss(self, h, s):
         d = self.data
+        self.train()
         if "level" in self.parts:
             return ((self(h, s) - d.V[h, s] / d.level[h, s]).abs() * d.weight[h, s]).mean()
         return (self(h, s) - d.V23[h, s]).abs().mean()
@@ -181,6 +218,7 @@ class Net(torch.nn.Module):
     @torch.no_grad()
     def rides(self, hours):
         """Forecast rides, (len(hours), N)."""
+        self.eval()
         d, out = self.data, []
         for c in np.array_split(hours, max(1, len(hours) // 100)):
             h, s = torch.tensor(np.repeat(c, d.N)), torch.arange(d.N).repeat(len(c))

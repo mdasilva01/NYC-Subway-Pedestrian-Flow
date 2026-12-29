@@ -40,10 +40,28 @@ Rides are scaled by each station's median over its last 28 open days, so growth 
 
 The subway graph adds almost nothing: 0.0161 without it, 0.0160 with it. Station identity adds little, and a network three times larger does no better. All runs are in `results_2025_tuning.json`.
 
+## Weather: tried, not used
+
+Compared on 2025 only, since 2026 was already used. Averages of two seeds, three for the chosen model.
+
+| Added to the chosen model | MAE | Error against no weather | MAE in heavy rain (57 daytime hours) |
+|---|---|---|---|
+| Nothing (chosen) | 0.0158 | | 0.0246 |
+| Rain and snow only, 6 inputs | 0.0159 | 0.2% higher | 0.0234 |
+| 40 weather inputs, half dropped at a time | 0.0159 | 0.3% higher | 0.0236 |
+| No weather, 10% hidden dropout | 0.0160 | 1.2% higher | 0.0251 |
+| 40 weather inputs, three stations | 0.0161 | 1.5% higher | 0.0233 |
+| 40 weather inputs, JFK only | 0.0161 | 1.7% higher | 0.0236 |
+| 40 weather inputs, three stations, 10% hidden dropout | 0.0163 | 2.7% higher | 0.0233 |
+
+The three stations are JFK, Central Park and LaGuardia, weighted for each subway station by one over distance squared. With all 40 inputs the network fits 2023-24 better and 2025 worse. Knowing the current hour's weather too, as a perfect forecast would, doesn't change this. `download_weather.py` fetches the data.
+
+The weather files in `../data` are stamped in UTC and ridership is in New York time, so the original project paired them 4 to 5 hours apart.
+
 ## Limits
 
 - It needs the last hour's riders. The MTA publishes this data about a week late, so this measures forecasting skill and can't run live on public data.
-- It knows nothing about weather, events or planned service changes.
+- It knows nothing about events or planned service changes, and weather only through the last hours' riders.
 - 2026 has now been used. Further changes need newer data for a clean test.
 - School closures before September 2025 were checked against student fares, not an official calendar.
 
