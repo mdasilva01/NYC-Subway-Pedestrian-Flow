@@ -50,7 +50,7 @@ def main(dry):
         saved = torch.load(f"{RUNS}/{GRAPH[main_name]}.pt", weights_only=True)
         net = GraphWave(subway_rings(), *SIZES["large"])
         net.load_state_dict(saved["net"])
-        out[f"{LABEL[main_name]}, + games + graph"] = predict(net, prepare(V[all_hours], F, data.ix[all_hours], saved["a"].numpy(), saved["b"].numpy()), i)
+        out[f"{LABEL[main_name]}, + games + graph"] = predict(net, prepare(V[all_hours], F, data.ix[all_hours], saved["a"].numpy(), saved["b"].numpy(), data.clock[all_hours]), i)
         print(main_name, "done", flush=True)
     week = (hours - hours[0]) // 168
     weekly = {k: np.array([np.abs(p - y)[week == w].sum(dtype=float) for w in np.unique(week)]) for k, p in out.items()}

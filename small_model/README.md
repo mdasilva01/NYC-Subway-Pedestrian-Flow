@@ -121,6 +121,47 @@ One main network with 63 inputs and layers of 128 and 64, instead of three with 
 
 The smaller version misses 3.2% more riders than the full-size one (95% interval 2.8-3.6%). On 2026 the graph network cuts missed riders by 5.0% on the smaller version (4.2-5.8%) and 4.1% on the full size (3.4-4.8%). The full-size main network had been scored on 2026 once before; nothing was tuned on that score.
 
+## Fresh training surprises for the graph network
+
+The graph network trains on the main network's misses in 2023-24, years the main network has already seen, so those misses are smaller and less shared between stations than real ones. `crossfit.py` makes fresh ones: four main networks, each trained without one half-year, forecast the half-year they missed. Refitting on them (`python graph.py large slim fresh`) was slightly worse on 2025, in both of two runs:
+
+| Training surprises | Riders missed, run 1 / run 2 | Cut from the graph network |
+|---|---|---|
+| As before | 22.37 / 22.39 | 5.3% / 5.3% |
+| Fresh | 22.45 / 22.48 | 5.0% / 4.9% |
+
+So the saved weights stay as they were.
+
+## Clock changes
+
+The night clocks go back, the MTA's 1 am row holds two hours of riders; the night they go forward there is no 2 am. `clock_changes` in `ridership_model.py` treats the first as an ordinary 1 am plus an ordinary 2 am, and forecasts zero for the missing hour. Every later input, the games and the graph network's surprises see ordinary hours. With the same trained weights, on the six clock-change nights of 2023-25:
+
+| Riders missed, midnight to 6 am | Cut by |
+|---|---|
+| Next hour (smaller, with games and graph network) | 31% |
+| Week ahead (4 days out, with games) | 18% |
+
+Over a whole year it changes almost nothing (2025: 22.37 to 22.36 riders per station-hour next hour, 35.35 a week ahead either way). 2023 and 2024 are years the models were trained on. This was prompted by a bad night in 2026, so 2026 isn't a test of it, and all the scores above are from before it. `wave.py` doesn't use it in its own surprises.
+
+## Big days and holidays
+
+`big_days.py` adds the usual extra (or missing) riders on Halloween, marathon day, Pride and New Year's Eve, from 6 am to 6 am. It averages the misses at the other years' occurrences, station by station and hour by hour, keeps only those that agree every time, and shrinks them. Riders missed per station-hour on those days, each year scored from the other two:
+
+| | Next hour, before to after | Week ahead, before to after |
+|---|---|---|
+| Halloween 2023 / 2024 / 2025 | 28.4 / 34.4 / 42.4 to 24.9 / 30.1 / 38.7 | 38.6 / 47.4 / 67.0 to 32.0 / 38.0 / 58.5 |
+| Marathon | 25.1 / 30.0 / 33.8 to 20.9 / 25.4 / 28.9 | 60.7 / 62.4 / 70.7 to 46.9 / 43.9 / 53.4 |
+| Pride | 21.6 / 21.9 / 22.3 to 20.5 / 21.1 / 21.0 | 41.0 / 40.7 / 43.0 to 34.9 / 37.4 / 37.0 |
+| New Year's Eve | 29.4 / 34.6 / 35.3 to 25.6 / 30.4 / 32.5 | 57.3 / 59.8 / 99.9 to 55.1 / 47.4 / 91.1 |
+
+Using only 2023-24, 2025 as a whole goes from 22.36 to 22.32 riders next hour and 35.35 to 35.24 a week ahead. The same recipe on ordinary dates makes them about 1 to 2% worse, so the gains aren't an artifact. The models were trained on 2023-24, so 2025 is the fairest year. New Year's Eve 2025 stops at midnight, where the data scored ends. `forecast.py` returns the finished forecast for each model with all the pieces in it, and `weights/big_days_*.npz` holds the effects from all three years, for forecasts of 2026 on. The full-size next-hour model gains the same way: 21.67 to 21.64 on 2025. The 2026 scores above don't include big days or the clock changes.
+
+Tried and left out:
+
+- St. Patrick's Day: no clear gain.
+- Matching a holiday to the same one last year, or to holidays that are equally quiet, instead of the last three of any kind: the week-ahead model got worse in 2024 (35.1 to 41.7 and 42.4 riders on holidays), and next hour was mixed.
+- Treating a holiday that falls on a weekend as a holiday: the scored part of 2023-25 has only one, Veterans Day 2023, and it was mixed. There is no weekend July 4 to test on. Every July 4 in 2023-25 ran like a Sunday, not a Saturday, so the idea is sensible but unproven.
+
 ## Limits
 
 - The next-hour model needs the last hour's riders. The MTA publishes this data about a week late, so it can't run live on public data; the week-ahead model could.
@@ -146,5 +187,7 @@ The smaller version misses 3.2% more riders than the full-size one (95% interval
     python events.py slim
     python graph.py large slim
     python test_small_2026.py run
+
+    python forecast.py hour|slim|week    big days; `forecast()` in it gives the finished forecasts
 
 Needs numpy, pandas, pyarrow, networkx and torch. The data goes in `data/`, which git ignores. The tested weights are in `weights/`; the test reads them from `data/runs/`. Full scores are in `results_2026.json`.

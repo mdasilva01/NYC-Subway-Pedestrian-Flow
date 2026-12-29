@@ -132,7 +132,7 @@ def table(data, rows, base, hours, week):
     h_, i_ = np.array(h_), np.array(i_)
     f = lambda a: torch.tensor(np.array(a), dtype=torch.float32)
     rowpos = np.array([where[h] for h in h_])
-    return dict(x=f(x), size=f(size), base=f(base[rowpos, i_]), y=f(c.V[h_, i_]), span=f(data.span[i_]), row=rowpos, station=i_, hour=h_)
+    return dict(x=f(x), size=f(size), base=f(base[rowpos, i_]), y=f(c.V[h_, i_] * data.clock[h_]), clock=f(data.clock[h_]), span=f(data.span[i_]), row=rowpos, station=i_, hour=h_)
 
 
 def fit(t, seed, epochs=60):
@@ -143,7 +143,7 @@ def fit(t, seed, epochs=60):
     plan = torch.optim.lr_scheduler.OneCycleLR(opt, 3e-3, total_steps=epochs * -(-n // 256))
     for _ in range(epochs):
         for j in torch.randperm(n).split(256):
-            loss = ((t["base"][j] + model(t["x"][j]) * t["size"][j] - t["y"][j]).abs() / t["span"][j]).mean()
+            loss = ((t["base"][j] + model(t["x"][j]) * t["size"][j] * t["clock"][j] - t["y"][j]).abs() / t["span"][j]).mean()
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -156,7 +156,7 @@ def add(base, t, models=None):
     """Base forecasts plus the crowd; without models, plus the usual crowd as it is."""
     out = base.copy()
     crowd = t["x"][:, 0] if models is None else torch.stack([m(t["x"]) for m in models]).mean(0)
-    out[t["row"], t["station"]] += (crowd * t["size"]).numpy()
+    out[t["row"], t["station"]] += (crowd * t["size"] * t["clock"]).numpy()
     return out
 
 
@@ -201,7 +201,7 @@ def add_hubs(forecast, data, hours, hubs, week):
     out = forecast.copy()
     for v, effect in hubs.items():
         k = hours_from_start(data, v, week)[hours]
-        out[k >= 0] += effect[k[k >= 0]] * data.span
+        out[k >= 0] += effect[k[k >= 0]] * data.span * data.clock[hours][k >= 0, None]
     return np.maximum(out, 0)
 
 

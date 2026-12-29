@@ -130,7 +130,7 @@ class WeekNet(torch.nn.Module):
         self.train()
         d = self.data
         base = d.dlevel[h // 24 - gap + 1, s]
-        return ((self(h, s, gap) * base - d.V[h, s]).abs() / torch.tensor(d.span)[s]).mean()
+        return ((self(h, s, gap) * base - d.hourly[h, s]).abs() / torch.tensor(d.span)[s]).mean()
 
     @torch.no_grad()
     def rides(self, hours, gap):
@@ -139,7 +139,7 @@ class WeekNet(torch.nn.Module):
         for c in np.array_split(hours, max(1, len(hours) // 100)):
             h, s = torch.tensor(np.repeat(c, d.N)), torch.arange(d.N).repeat(len(c))
             g = torch.full_like(h, gap)
-            out.append((self(h, s, g) * d.dlevel[h // 24 - gap + 1, s]).reshape(len(c), d.N))
+            out.append((self(h, s, g) * d.dlevel[h // 24 - gap + 1, s]).reshape(len(c), d.N) * torch.tensor(d.clock[c])[:, None])
         return torch.cat(out).numpy()
 
 

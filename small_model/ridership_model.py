@@ -59,6 +59,30 @@ CONFIGS = {
 }
 
 
+def clock_changes(V, ix):
+    """Rides as if every day had 24 ordinary hours, and how many ordinary hours each row really holds.
+
+    The night clocks go back, the 1 am row holds two hours: an ordinary 1 am and
+    one that runs like an ordinary 2 am. Its rides are divided by 1 + (2 am / 1 am),
+    citywide over the Sundays 2 to 5 weeks before. The night they go forward there
+    is no 2 am, so the inputs get the mean 2 am of those Sundays and the forecast is 0.
+    """
+    hourly, hours_in = V.copy(), np.ones(len(ix), np.float32)
+    for year in ix.year.unique():
+        for month, nth, hour in ((3, 2, 2), (11, 1, 1)):
+            day = pd.date_range(f"{year}-{month:02d}-01", periods=14)
+            t = (day[day.dayofweek == 6][nth - 1] - ix[0]) // pd.Timedelta(hours=1)
+            if not 35 * 24 <= t < len(ix):
+                continue
+            before = np.stack([V[t - 168 * k + np.array([1, 2])] for k in (2, 3, 4, 5)])  # (Sundays, 1 and 2 am, stations)
+            if month == 3:
+                hours_in[t + hour], hourly[t + hour] = 0, before[:, 1].mean(0)
+            else:
+                hours_in[t + hour] = 1 + before[:, 1].sum() / before[:, 0].sum()
+                hourly[t + hour] = V[t + hour] / hours_in[t + hour]
+    return hourly, hours_in
+
+
 class Data:
     def __init__(self, last_month, crowds=None):
         """crowds: events.Crowds, to take past game-day crowds out of the inputs."""
@@ -80,7 +104,9 @@ class Data:
         days = ix[::24]
         D, day = len(days), np.arange(T) // 24
         actual = V
-        self.crowds = crowds(actual, ix, graph) if crowds else None
+        V, self.clock = clock_changes(actual, ix)
+        hourly = V
+        self.crowds = crowds(V, ix, graph) if crowds else None
         V = self.crowds.quiet if crowds else V  # game hours swapped for an ordinary day's
         by_day = V.reshape(D, 24, N)
         self.dark = (actual.reshape(D, 24, N)[:, 9:21].sum(1) == 0)[day]  # no riders 9 am to 9 pm: used only to split the scores
@@ -131,7 +157,7 @@ class Data:
 
         quiet = np.zeros((T, N), np.float32)  # hours in a row with no riders, up to and including this one
         for h in range(1, T):
-            quiet[h] = np.where(actual[h] > 0, 0, quiet[h - 1] + 1)
+            quiet[h] = np.where(hourly[h] > 0, 0, quiet[h - 1] + 1)
         off = (kind != 0).astype(np.float32)
         next_kind = np.array(day_types(days + pd.Timedelta(days=1)))
         same = np.stack([np.concatenate([np.zeros(k), kind[k:] == kind[:-k]]) for k in (1, 7, 14, 21, 28)], 1)
@@ -140,7 +166,7 @@ class Data:
         f = lambda a: torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32))
         self.T, self.N, self.ix, self.kind = T, N, ix, kind[day]
         self.V, self.V23 = f(actual), f((actual - self.lo) / self.span)
-        self.past = f(V)  # what the inputs see
+        self.past, self.hourly = f(V), f(hourly)  # what the inputs see, and what the network learns to forecast
         self.level, self.Z, self.typ = f(level[day]), f(Z), f(typical)
         self.nb23, self.nbz, self.nbt = f(self.V23.numpy() @ A.T), f(Z @ A.T), f(typical @ A.T)
         self.cz, self.ct = f(Z.mean(1)), f(typical.mean(1))
@@ -222,7 +248,7 @@ class Net(torch.nn.Module):
         d = self.data
         self.train()
         if "level" in self.parts:
-            return ((self(h, s) - d.V[h, s] / d.level[h, s]).abs() * d.weight[h, s]).mean()
+            return ((self(h, s) - d.hourly[h, s] / d.level[h, s]).abs() * d.weight[h, s]).mean()
         return (self(h, s) - d.V23[h, s]).abs().mean()
 
     @torch.no_grad()
@@ -234,7 +260,7 @@ class Net(torch.nn.Module):
             h, s = torch.tensor(np.repeat(c, d.N)), torch.arange(d.N).repeat(len(c))
             p = self(h, s)
             p = p * d.level[h, s] if "level" in self.parts else p * torch.tensor(d.span)[s] + torch.tensor(d.lo)[s]
-            out.append(p.reshape(len(c), d.N))
+            out.append(p.reshape(len(c), d.N) * torch.tensor(d.clock[c])[:, None])
         return torch.cat(out).numpy()
 
 
@@ -258,7 +284,8 @@ def score(data, hours, rides):
     }
 
 
-def train(data, config, seed, log=print):
+def train(data, config, seed, log=print, leave_out=()):
+    """leave_out: hours not to train on, for crossfit.py."""
     parts, hidden = CONFIGS[config]
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
@@ -270,6 +297,7 @@ def train(data, config, seed, log=print):
         hours, stop = h[~dec], h[dec]
     else:
         hours, stop = hours_of(data, 2023, 2024), hours_of(data, 2025)[::7]
+        hours = hours[~np.isin(hours, leave_out)]
     epochs, batch = (12, 4096) if old else (12 if config.endswith("long") else 6, 8192)
     total = len(hours) * data.N
     hours_t = torch.tensor(hours)

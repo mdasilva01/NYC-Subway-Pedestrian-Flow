@@ -3,7 +3,8 @@ A small recurrent graph network that spreads surprises between stations.
 
     python graph.py small|large [slim]    fits on 2023-24, scores 2025
 
-`slim` puts it on the smaller main network.
+`slim` puts it on the smaller main network. `python graph.py large slim fresh [seed]`
+learns from surprises in months the main network hadn't seen (crossfit.py).
 
 It does the job of wave.py with far fewer numbers. Every station keeps a small
 memory. Each hour it updates from the station's own surprise (how far it ran
@@ -69,21 +70,26 @@ def subway_rings():
     return torch.tensor(np.stack([(H == k) / np.maximum((H == k).sum(1, keepdims=True), 1) for k in (1, 2, 3)]), dtype=torch.float32)
 
 
-def prepare(V, F, ix, a, b):
-    """V, F: actual and forecast rides, (hours, stations), hours in order. a, b: the usual miss, from Wave."""
+def prepare(V, F, ix, a, b, clock=None):
+    """V, F: actual and forecast rides, (hours, stations), hours in order. a, b: the usual miss, from Wave.
+    clock: how many ordinary hours each row holds, from Data, for the clock changes."""
+    clock = np.ones(len(V), np.float32) if clock is None else clock
+    actual, V, F = V, V.copy(), F.copy()
+    for t in np.flatnonzero(clock != 1):  # a missing hour carries no surprise
+        V[t], F[t] = (V[t] / clock[t], F[t] / clock[t]) if clock[t] else (F[t - 1], F[t - 1])
     f = lambda x: torch.tensor(np.asarray(x), dtype=torch.float32)
     hour = ix.hour.values * 2 * np.pi / 24
     unit = a + b * np.maximum(F, 0) ** 0.75
     total = np.concatenate([np.zeros((1, V.shape[1])), np.cumsum(V, 0, dtype=np.float64)])
     t = np.arange(len(V))
-    return dict(V=f(V), F=f(F), unit=f(unit), z=f(np.clip((V - F) / unit, -4, 4)), size=f(np.log1p(np.maximum(F, 0)) / 5),
+    return dict(V=f(actual), F=f(F), hours_in=f(clock)[:, None], unit=f(unit), z=f(np.clip((V - F) / unit, -4, 4)), size=f(np.log1p(np.maximum(F, 0)) / 5),
                 clock=f(np.stack([np.sin(hour), np.cos(hour), np.sin(2 * hour), np.cos(2 * hour), ix.dayofweek.values >= 5], 1)),
                 closed=torch.tensor(total[t] - total[np.maximum(t - 24, 0)] == 0))
 
 
 def nudged(net, d, i, skip):
     j = i[:, skip:]
-    return d["F"][j] + net(d, i)[:, skip:].masked_fill(d["closed"][j], 0) * d["unit"][j]
+    return (d["F"][j] + net(d, i)[:, skip:].masked_fill(d["closed"][j], 0) * d["unit"][j]) * d["hours_in"][j]
 
 
 @torch.no_grad()
@@ -132,11 +138,18 @@ def load(main="hour"):
     return data, hours, V, F, ix, w.a, w.b, both, judge
 
 
-def main(size, base="hour"):
+def main(size, base="hour", surprises="seen", seed=0):
     data, hours, V, F, ix, a, b, both, judge = load(base)
-    name = size if base == "hour" else f"{size}_{base}"
-    d = prepare(V, F, ix, a, b)
-    net = fit(d, torch.tensor(data.span), both[0], both[-1], size)
+    name = "_".join([size] + [base] * (base != "hour") + [surprises] * (surprises != "seen") + [str(seed)] * (int(seed) > 0))
+    if surprises == "fresh":
+        F = F.copy()
+        for k in range(4):
+            z = np.load(f"{RUNS}/crossfit_{base}_{k}.npz")
+            F[np.searchsorted(hours, z["hours"])] = z["rides"]
+        w = Wave(1, 1e5).fit(V.astype(float), F.astype(float), ix.hour.values, both)
+        a, b = w.a, w.b
+    d = prepare(V, F, ix, a, b, data.clock[hours])
+    net = fit(d, torch.tensor(data.span), both[0], both[-1], size, int(seed))
     torch.save({"net": net.state_dict(), "a": torch.tensor(a), "b": torch.tensor(b)}, f"{RUNS}/graph_{name}.pt")
     p = predict(net, d, judge)
     y = V[judge]
@@ -157,4 +170,4 @@ def main(size, base="hour"):
 
 if __name__ == "__main__":
     torch.set_num_threads(int(os.environ.get("THREADS", 4)))
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:])
